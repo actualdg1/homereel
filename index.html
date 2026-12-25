@@ -2,45 +2,55 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; media-src 'self'; worker-src 'self'; img-src data:; connect-src 'self' https://app.koofr.net; form-action 'none'; base-uri 'none'">
+<meta name="theme-color" content="#0d1117">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src http: data:; media-src http:; connect-src http:; form-action 'none'; base-uri 'none'">
 <title>Homereel</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="style.css">
 <script src="app.js" defer></script>
 </head>
 <body>
-<main>
-  <header><h1>Homereel</h1><button id="signout" type="button" hidden>Sign out</button></header>
+<header>
+  <h1>Homereel</h1>
+  <button id="devices" type="button" hidden>Watch on phone or TV</button>
+</header>
+<main id="library"></main>
 
-  <section id="gate" class="panel" hidden>
-    <p>Sign in with your Koofr email and an app password.</p>
-    <form id="signin">
-      <label>Koofr email <input name="user" type="email" autocomplete="username" required></label>
-      <label>App password <input name="password" type="password" autocomplete="current-password" required></label>
-      <label class="check"><input name="keep" type="checkbox"> Stay signed in on this device</label>
-      <button class="main">Sign in</button>
-    </form>
-    <p class="quiet">Make an app password on Koofr's website under Account Settings, Preferences, Password. Your sign-in goes only to Koofr.</p>
-  </section>
-
-  <div id="home" hidden>
-    <section id="player" class="panel" hidden>
-      <video id="video" controls playsinline></video>
-      <p id="nowplaying"></p>
-      <button id="stop" type="button">Close</button>
-    </section>
-    <section id="drop" class="panel">
-      <button id="pick" class="main" type="button">Upload episodes</button>
-      <input id="files" type="file" accept="video/*,.mkv" multiple hidden>
-      <p class="quiet">Name files like Harbor Lights S01E02 Low Tide.mp4. Keep this page open until they finish.</p>
-      <div id="uploads" aria-live="polite"></div>
-    </section>
-    <div id="library"></div>
+<section id="message" hidden>
+  <h2 id="messagetitle"></h2>
+  <p id="messagetext"></p>
+  <div class="row">
+    <button id="retry" class="main" type="button">Try again</button>
+    <button id="direct" type="button">Open it another way</button>
   </div>
-</main>
-<div id="note" role="status" hidden></div>
+</section>
+
+<section id="player" hidden aria-label="Player">
+  <video id="video" playsinline controls></video>
+  <div id="bar"><button id="back" type="button">Back</button><p id="nowplaying"></p></div>
+  <div id="next" hidden>
+    <p id="nextcount"></p>
+    <p id="nexttitle"></p>
+    <div class="row"><button id="nextplay" class="main" type="button">Play now</button><button id="nextstop" type="button">Stop</button></div>
+  </div>
+</section>
+
+<dialog id="connect">
+  <h2>On your phone</h2>
+  <p class="quiet">Scan this with a phone on the same Wi-Fi. Only do this with people you trust, because it lets that phone watch everything here.</p>
+  <img id="code" alt="Code that opens Homereel on a phone" width="220" height="220">
+  <h2>On your TV</h2>
+  <p class="quiet">Open Homereel on the TV, choose Add clips, and type what it shows.</p>
+  <form id="tv">
+    <label>Address <input name="address" placeholder="192.168.1.50:8765" autocomplete="off" required></label>
+    <label>PIN <input name="pin" inputmode="numeric" autocomplete="off" required></label>
+    <button class="main">Connect TV</button>
+  </form>
+  <p id="tvresult" role="status"></p>
+  <button id="done" type="button">Close</button>
+</dialog>
 </body>
 </html>

@@ -1,241 +1,223 @@
 'use strict';
-const API = 'https://app.koofr.net';
-const FOLDER = '/Homereel'; // the folder the TV app streams from
-const VIDEO_TYPES = ['mp4', 'm4v', 'mov', 'mkv', 'webm'];
-
 const $ = id => document.getElementById(id);
-let session = null; // { auth, mount }
-let playing = null; // path of the open episode
 
-class Problem extends Error {}
+// ---------------------------------------------------------------- the computer
 
-// ---------------------------------------------------------------- Koofr
+const LOCAL = 'http://127.0.0.1:8700';
+const isDirect = location.protocol === 'http:'; // opened from the computer itself, not from GitHub
 
-async function koofr(method, path, params = {}, body) {
+// Links from the computer look like #computer=192.168.1.20:8700&key=... The part after # never leaves the browser.
+let home = JSON.parse(localStorage.getItem('home') || 'null'); // { base, key }
+function connect() {
+  const link = new URLSearchParams(location.hash.slice(1));
+  if (!link.get('key')) return;
+  const address = link.get('computer');
+  if (address && !/^(10|127|192\.168|172\.(1[6-9]|2\d|3[01]))(\.\d{1,3}){2,3}:\d+$/.test(address)) return;
+  home = { base: isDirect ? location.origin : address ? `http://${address}` : LOCAL, key: link.get('key') };
+  localStorage.setItem('home', JSON.stringify(home));
+  history.replaceState(null, '', location.pathname);
+}
+connect();
+window.addEventListener('hashchange', () => { connect(); refresh(); });
+// Left over from when this site used Koofr.
+localStorage.removeItem('auth');
+navigator.serviceWorker?.getRegistrations().then(all => all.forEach(one => one.unregister()), () => {});
+
+class Problem extends Error {
+  constructor(text, status) { super(text); this.status = status; }
+}
+async function ask(path, options = {}) {
   let reply;
-  try {
-    reply = await fetch(`${API}/api/v2/${path}?${new URLSearchParams(params)}`, {
-      method, headers: { Authorization: session.auth, ...(body && { 'Content-Type': 'application/json' }) },
-      body: body && JSON.stringify(body),
-    });
-  } catch { throw new Problem("Can't reach Koofr. Check your internet connection."); }
-  if (reply.status === 401) throw new Problem("Koofr didn't accept that sign-in. Use an app password, not your normal password.");
-  if (!reply.ok) throw Object.assign(new Problem(problemFor(reply.status)), { status: reply.status });
-  return method === 'GET' ? reply.json() : null;
+  try { reply = await fetch(home.base + path, { ...options, headers: { 'X-Key': home.key } }); }
+  catch { throw new Problem("Can't reach your computer.", 0); }
+  const answer = await reply.json().catch(() => ({}));
+  if (!reply.ok) throw new Problem(answer.error || `Your computer answered with error ${reply.status}.`, reply.status);
+  return answer;
 }
 
-function problemFor(status) {
-  if (status === 429) return 'Koofr is asking us to slow down. Wait a few minutes and try again.';
-  if (status === 413 || status === 507) return 'Your Koofr is full. Remove something first.';
-  return `Koofr answered with error ${status}. Try again in a few minutes.`;
-}
+// ---------------------------------------------------------------- grid
 
-async function listVideos(folder = FOLDER, folders = []) {
-  let entries;
-  try {
-    entries = (await koofr('GET', `mounts/${session.mount}/files/list`, { path: folder })).files;
-  } catch (error) {
-    if (error.status !== 404 || folders.length) throw error;
-    await koofr('POST', `mounts/${session.mount}/files/folder`, { path: '/' }, { name: FOLDER.slice(1) });
-    return [];
+let clips = [], shown = '';
+const progress = JSON.parse(localStorage.getItem('progress') || '{}'); // id -> { at, watched }
+
+function make(tag, name, text) {
+  const element = document.createElement(tag);
+  if (name) element.className = name;
+  if (text !== undefined) element.textContent = text;
+  return element;
+}
+function clock(seconds) {
+  const s = Math.floor(seconds), pad = n => String(n).padStart(2, '0');
+  return s >= 3600 ? `${Math.floor(s / 3600)}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}` : `${Math.floor(s / 60)}:${pad(s % 60)}`;
+}
+const inOrder = (a, b) => a.season - b.season || a.episode - b.episode || a.title.localeCompare(b.title);
+
+function card(clip) {
+  const { at = 0, watched } = progress[clip.id] || {};
+  const button = make('button', 'card'), picture = make('span', 'picture', clip.title.slice(0, 1).toUpperCase());
+  button.type = 'button';
+  if (clip.picture) {
+    const image = make('img');
+    image.alt = ''; image.loading = 'lazy'; image.src = home.base + clip.picture;
+    image.onerror = () => image.remove();
+    picture.append(image);
   }
-  const found = await Promise.all(entries.filter(entry => !entry.name.startsWith('.')).map(entry => {
-    const path = `${folder}/${entry.name}`;
-    if (entry.type === 'dir') return folders.length < 4 ? listVideos(path, [...folders, entry.name]) : [];
-    return VIDEO_TYPES.includes(entry.name.split('.').pop().toLowerCase())
-      ? [{ path, size: entry.size, ...named(entry.name, folders) }] : [];
+  if (at && clip.seconds) {
+    const bar = make('span', 'done'), part = make('i');
+    part.style.width = `${Math.min(100, 100 * at / clip.seconds)}%`;
+    bar.append(part); picture.append(bar);
+  }
+  button.append(picture, make('span', 'name', clip.show ? `${clip.episode}. ${clip.title}` : clip.title),
+    make('span', 'about', watched ? 'Watched' : at && clip.seconds ? `${clock(clip.seconds - at)} left` : clip.seconds ? clock(clip.seconds) : ''));
+  button.onclick = () => play(clip);
+  return button;
+}
+
+function draw() {
+  const shows = [...new Set(clips.map(clip => clip.show))].sort((a, b) => !a - !b || a.localeCompare(b));
+  $('library').replaceChildren(...shows.map(show => {
+    const section = make('section'), all = clips.filter(clip => clip.show === show).sort(inOrder);
+    section.append(make('h2', '', show || 'Clips'));
+    const seasons = [...new Set(all.map(clip => clip.season))];
+    for (const season of seasons) {
+      if (show && seasons.length > 1) section.append(make('h3', '', `Season ${season}`));
+      const grid = make('div', 'grid');
+      grid.append(...all.filter(clip => clip.season === season).map(card));
+      section.append(grid);
+    }
+    return section;
   }));
-  return found.flat();
 }
 
-// ---------------------------------------------------------------- names, read the same way as the TV app
-
-function named(fileName, folders) {
-  const stem = fileName.replace(/\.[A-Za-z0-9]{2,4}$/, '');
-  const found = /^(.*?)[\s._-]*S(\d{1,2})[\s._-]*EP?(\d{1,3})(?!\d)[\s._-]*(.*)$/i.exec(stem);
-  if (!found) return { show: '', season: 0, episode: 0, title: tidy(stem) || 'Clip' };
-  const quality = /\b(HD|FHD|UHD|4K|\d{3,4}p|[xh][. ]?26[45]|HEVC|AV1|Blu-?Ray|BDRip|BRRip|WEB-?DL|WEBRip|DVDRip)\b/gi;
-  const folder = folders.filter(name => !/^(season|s)\s*\d+$/i.test(name)).pop() || '';
-  return {
-    show: showName(found[1].trim() ? found[1] : folder) || 'Unsorted',
-    season: Number(found[2]), episode: Number(found[3]),
-    title: tidy(found[4].replace(quality, ' ')) || `Episode ${Number(found[3])}`,
-  };
+function message(title, text, { retry = true, direct = false } = {}) {
+  $('messagetitle').textContent = title; $('messagetext').textContent = text;
+  $('retry').hidden = !retry; $('direct').hidden = !direct;
+  $('message').hidden = false; $('library').hidden = true; $('devices').hidden = true;
 }
-const tidy = text => text.replace(/[._\s]+/g, ' ').replace(/^[\s-]+|[\s-]+$/g, '');
-function showName(text) {
-  const words = tidy(text.trim().includes(' ') ? text : text.replaceAll('-', ' '));
-  return words !== words.toLowerCase() ? words : words.replace(/(^| )(\S)/g, (_, gap, first) => gap + first.toUpperCase());
-}
-
-// ---------------------------------------------------------------- page
-
-function make(tag, text, props = {}) {
-  return Object.assign(document.createElement(tag), { textContent: text ?? '' }, props);
-}
-
-let noteTimer;
-function note(text, bad = false) {
-  $('note').textContent = text; $('note').className = bad ? 'bad' : ''; $('note').hidden = false;
-  clearTimeout(noteTimer); noteTimer = setTimeout(() => { $('note').hidden = true; }, bad ? 9000 : 4000);
-}
-
-async function attempt(button, work) {
-  button.disabled = true;
-  try { await work(); }
-  catch (error) { note(error instanceof Problem ? error.message : 'Something went wrong. Reload the page and try again.', true); if (!(error instanceof Problem)) console.error(error); }
-  finally { button.disabled = false; }
-}
-
-const size = bytes => bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`;
 
 async function refresh() {
-  const videos = await listVideos();
-  const shows = new Map();
-  for (const video of videos) shows.set(video.show, [...(shows.get(video.show) || []), video]);
-  const sections = [...shows].sort(([a], [b]) => !a - !b || a.localeCompare(b)).map(([show, clips]) => {
-    const section = make('section');
-    section.append(make('h2', show || 'Clips'));
-    clips.sort((a, b) => a.season - b.season || a.episode - b.episode || a.title.localeCompare(b.title));
-    section.append(...clips.map(row));
-    return section;
-  });
-  $('library').replaceChildren(...sections);
-  if (!videos.length) $('library').append(make('p', 'No episodes yet. Upload one above and it will show up here and on your TV.', { className: 'quiet' }));
+  if (!home) {
+    return message('Start Homereel on your computer', 'Open start-homereel on the computer that has your videos. This page then opens by itself, ready to play.\n\nTo watch on a phone, open this page on the computer first and choose Watch on phone or TV.', { retry: false });
+  }
+  try {
+    const { clips: found } = await ask('/api/library');
+    $('message').hidden = true; $('library').hidden = false;
+    $('devices').hidden = new URL(home.base).hostname !== '127.0.0.1';
+    if (!found.length) return message('No videos yet', 'Put videos in the Homereel folder on your computer and they show up here.');
+    const latest = JSON.stringify(found);
+    if (latest !== shown) { shown = latest; clips = found; draw(); } // keeps focus and scrolling steady
+  } catch (error) {
+    if (!(error instanceof Problem)) throw error;
+    if (error.status === 401) return message('This device needs connecting again', 'On the computer, open start-homereel. For a phone, choose Watch on phone or TV there and scan the code again.', { retry: false });
+    shown = '';
+    message(error.message, 'Check that Homereel is running on the computer, that it\'s awake, and that you\'re on the same Wi-Fi.\n\nIf your browser asks to connect to devices on your network, choose Allow. Safari can\'t connect from here, so use Open it another way.', { direct: !isDirect });
+  }
 }
+$('retry').onclick = refresh;
+// Safari won't let a secure page talk to a computer at home, but it will open that computer's own copy of this page.
+$('direct').onclick = () => { location.href = `${home.base}/#key=${encodeURIComponent(home.key)}`; };
+setInterval(() => { if (!document.hidden && !playing && !$('connect').open && home) refresh(); }, 15000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !playing && home) refresh(); });
 
-function row(clip) {
-  const item = make('div', '', { className: 'item' }), text = make('div'), buttons = make('div', '', { className: 'row' });
-  text.append(make('div', clip.title, { className: 'name' }),
-    make('div', [clip.show && `Season ${clip.season}, episode ${clip.episode}`, size(clip.size)].filter(Boolean).join(' · '), { className: 'quiet' }));
-  const play = make('button', 'Play', { type: 'button' }), remove = make('button', 'Remove', { type: 'button' });
-  play.onclick = () => attempt(play, () => open(clip));
-  remove.onclick = () => {
-    if (!confirm(`Remove "${clip.title}"? This deletes the file from your Koofr, so it leaves the TV too.`)) return;
-    attempt(remove, async () => {
-      if (playing === clip.path) close();
-      await koofr('DELETE', `mounts/${session.mount}/files/remove`, { path: clip.path });
-      await refresh(); note('Removed.');
-    });
+// ---------------------------------------------------------------- player
+
+const video = $('video');
+let playing = null, saved = 0, countdown;
+
+function play(clip, fromList = true) {
+  if (fromList) history.pushState({ playing: true }, ''); // so the phone's Back button returns to the grid
+  playing = clip; saved = 0;
+  stopCountdown();
+  $('nowplaying').textContent = clip.show ? `${clip.show}  ·  S${clip.season} E${clip.episode}  ·  ${clip.title}` : clip.title;
+  $('player').hidden = false; document.body.style.overflow = 'hidden';
+  video.src = home.base + clip.video;
+  video.play().catch(() => {}); // the browser may want one more press; its controls are there for that
+  video.focus(); wake();
+}
+function leave() {
+  if (!playing) return;
+  remember(true);
+  playing = null; stopCountdown();
+  video.removeAttribute('src'); video.load();
+  $('player').hidden = true; document.body.style.overflow = '';
+  if (document.fullscreenElement) document.exitFullscreen();
+  draw(); refresh();
+}
+$('back').onclick = () => history.back();
+window.addEventListener('popstate', leave);
+
+function remember(now) {
+  if (!playing || !video.duration || (!now && Math.abs(video.currentTime - saved) < 5)) return;
+  saved = video.currentTime;
+  const watched = video.ended || saved > video.duration * .95;
+  if (saved < 5 && !watched) return;
+  progress[playing.id] = { at: watched ? 0 : Math.floor(saved), watched };
+  localStorage.setItem('progress', JSON.stringify(progress));
+}
+video.ontimeupdate = () => remember(false);
+video.onpause = () => remember(true);
+video.onloadedmetadata = () => {
+  const { at = 0 } = progress[playing?.id] || {};
+  if (at && at < video.duration) video.currentTime = at;
+};
+video.onerror = () => {
+  if (!playing || !video.getAttribute('src')) return;
+  $('nowplaying').textContent = video.error?.code === 4
+    ? "This device can't play this video, or your computer stopped sending it." : 'The connection to your computer dropped. Go back and press play again.';
+  $('player').classList.remove('idle');
+};
+video.onended = () => {
+  remember(true);
+  const list = clips.filter(clip => playing.show && clip.show === playing.show).sort(inOrder);
+  const next = list[list.findIndex(clip => clip.id === playing.id) + 1];
+  if (!next) return history.back();
+  let left = 8;
+  const tick = () => {
+    if (left === 0) return play(next, false);
+    $('nextcount').textContent = `Next episode in ${left--}`;
   };
-  buttons.append(play, remove);
-  item.append(text, buttons);
-  return item;
-}
-
-// ---------------------------------------------------------------- playing
-
-// A <video> can't send a sign-in, so sw.js fetches the video for it and asks this page for the sign-in.
-const worker = navigator.serviceWorker?.register('sw.js').then(() => navigator.serviceWorker.ready);
-worker?.catch(() => {});
-navigator.serviceWorker?.addEventListener('message', event => event.ports[0]?.postMessage(session));
-navigator.serviceWorker?.startMessages();
-
-async function open(clip) {
-  await (worker || Promise.reject()).catch(() => { throw new Problem("This browser can't play from Koofr. Try the latest Chrome, Edge or Safari."); });
-  if (!navigator.serviceWorker.controller) {
-    await Promise.race([new Promise(done => navigator.serviceWorker.addEventListener('controllerchange', done, { once: true })), new Promise(done => setTimeout(done, 3000))]);
-    if (!navigator.serviceWorker.controller) throw new Problem('Reload the page, then press Play again.');
-  }
-  playing = clip.path;
-  $('nowplaying').textContent = [clip.show && `${clip.show} S${clip.season} E${clip.episode}`, clip.title].filter(Boolean).join(' · ');
-  $('player').hidden = false;
-  const video = $('video');
-  video.src = `stream?${new URLSearchParams({ path: clip.path, size: clip.size })}`;
-  video.play().catch(() => {}); // the browser may want another press; the controls are there
-  $('player').scrollIntoView({ block: 'start' });
-}
-function close() {
-  playing = null;
-  $('video').removeAttribute('src'); $('video').load(); $('player').hidden = true;
-}
-$('stop').onclick = close;
-$('video').onloadedmetadata = event => {
-  const saved = Number(localStorage.getItem(`position:${playing}`));
-  if (saved > 10 && saved < event.target.duration - 30) event.target.currentTime = saved;
+  $('nexttitle').textContent = `${next.episode}. ${next.title}`; $('next').hidden = false;
+  $('nextplay').onclick = () => play(next, false);
+  tick(); countdown = setInterval(tick, 1000); $('nextplay').focus();
 };
-$('video').ontimeupdate = event => {
-  if (playing && event.target.currentTime > 0) localStorage.setItem(`position:${playing}`, Math.floor(event.target.currentTime));
+function stopCountdown() { clearInterval(countdown); $('next').hidden = true; }
+$('nextstop').onclick = () => { stopCountdown(); history.back(); };
+
+let idle;
+function wake() {
+  $('player').classList.remove('idle'); clearTimeout(idle);
+  idle = setTimeout(() => { if (!video.paused) $('player').classList.add('idle'); }, 3000);
+}
+for (const name of ['pointermove', 'pointerdown', 'keydown']) $('player').addEventListener(name, wake);
+document.addEventListener('keydown', event => {
+  if (!playing || event.metaKey || event.ctrlKey || event.altKey || event.target.tagName === 'BUTTON') return;
+  const act = {
+    ' ': () => video.paused ? video.play() : video.pause(), ArrowRight: () => { video.currentTime += 10; },
+    ArrowLeft: () => { video.currentTime -= 10; }, f: () => document.fullscreenElement ? document.exitFullscreen() : $('player').requestFullscreen(),
+    Escape: () => history.back(),
+  }[event.key];
+  if (act) { event.preventDefault(); event.stopPropagation(); act(); }
+}, true);
+
+// ---------------------------------------------------------------- phone and TV
+
+$('devices').onclick = async () => {
+  $('connect').showModal(); $('tvresult').textContent = '';
+  try {
+    const { qr, tv } = await ask('/api/connect');
+    $('code').hidden = !qr; if (qr) $('code').src = qr;
+    if (tv) $('tvresult').textContent = 'Your TV is connected.';
+  } catch (error) { $('code').hidden = true; tell(error.message, true); }
 };
-$('video').onerror = () => {
-  if (playing) note("This device couldn't play that episode. It may not support the video's format, or the connection dropped.", true);
-};
-
-// ---------------------------------------------------------------- uploading
-
-let queue = Promise.resolve(), waiting = 0;
-function upload(files) {
-  for (const file of files) {
-    const line = make('div', '', { className: 'upload' }), label = make('div', `${file.name}: waiting`), bar = make('progress', '', { max: 1, value: 0 });
-    line.append(label, bar); $('uploads').append(line);
-    waiting++;
-    queue = queue.then(async () => {
-      const lock = await navigator.wakeLock?.request('screen').catch(() => null); // phones stop uploads when they sleep
-      try {
-        if (!VIDEO_TYPES.includes(file.name.split('.').pop().toLowerCase())) throw new Problem("that isn't a video the TV can play");
-        await send(file, part => { bar.value = part; label.textContent = `${file.name}: ${Math.floor(part * 100)}% of ${size(file.size)}`; });
-        line.remove(); note(`${file.name} is in your Koofr.`);
-        await refresh();
-      } catch (error) {
-        bar.remove(); label.classList.add('bad');
-        label.textContent = `${file.name}: ${error instanceof Problem ? error.message : 'something went wrong'}`;
-      } finally { waiting--; lock?.release(); }
-    });
-  }
-}
-function send(file, progress) {
-  if (!session) throw new Problem('sign in and choose it again');
-  return new Promise((done, fail) => {
-    const request = new XMLHttpRequest(), form = new FormData();
-    form.append('file', file, file.name);
-    request.open('POST', `${API}/content/api/v2/mounts/${session.mount}/files/put?${new URLSearchParams({ path: FOLDER, filename: file.name, info: 'true' })}`);
-    request.setRequestHeader('Authorization', session.auth);
-    request.upload.onprogress = event => progress(event.loaded / event.total);
-    request.onload = () => request.status < 300 ? done() : fail(new Problem(problemFor(request.status)));
-    request.onerror = () => fail(new Problem('the connection dropped. Choose it again to retry.'));
-    request.send(form);
-  });
-}
-$('pick').onclick = () => $('files').click();
-$('files').onchange = event => { upload([...event.target.files]); event.target.value = ''; };
-$('drop').ondragover = event => { event.preventDefault(); $('drop').classList.add('over'); };
-$('drop').ondragleave = () => $('drop').classList.remove('over');
-$('drop').ondrop = event => { event.preventDefault(); $('drop').classList.remove('over'); upload([...event.dataTransfer.files]); };
-window.addEventListener('beforeunload', event => { if (waiting) event.preventDefault(); });
-
-// ---------------------------------------------------------------- signing in
-
-function show(signedIn) { $('gate').hidden = signedIn; $('home').hidden = $('signout').hidden = !signedIn; }
-
-async function start() {
-  const { mounts } = await koofr('GET', 'mounts');
-  session.mount = (mounts.find(mount => mount.isPrimary) || mounts[0]).id;
-  await refresh();
-  show(true);
-}
-$('signin').onsubmit = event => {
+$('done').onclick = () => $('connect').close();
+function tell(text, bad) { $('tvresult').textContent = text; $('tvresult').className = bad ? 'bad' : ''; }
+$('tv').onsubmit = async event => {
   event.preventDefault();
-  const form = event.target, { user, password, keep } = form.elements;
-  attempt(event.submitter, async () => {
-    const bytes = new TextEncoder().encode(`${user.value.trim()}:${password.value.trim()}`);
-    session = { auth: `Basic ${btoa(String.fromCharCode(...bytes))}` };
-    try { await start(); } catch (error) { session = null; throw error; }
-    (keep.checked ? localStorage : sessionStorage).setItem('auth', session.auth);
-    form.reset();
-  });
-};
-$('signout').onclick = () => {
-  if (waiting && !confirm('Uploads are still running. Sign out anyway?')) return;
-  localStorage.removeItem('auth'); sessionStorage.removeItem('auth');
-  waiting = 0; location.reload();
+  const button = event.submitter, fields = Object.fromEntries(new FormData(event.target));
+  button.disabled = true; tell('Connecting…');
+  try { await ask('/api/tv', { method: 'POST', body: JSON.stringify(fields) }); tell('Your TV is connected. Your videos show up on it now.'); event.target.reset(); }
+  catch (error) { tell(error.message, true); }
+  finally { button.disabled = false; }
 };
 
-(async () => {
-  const auth = sessionStorage.getItem('auth') || localStorage.getItem('auth');
-  if (!auth) return show(false);
-  session = { auth };
-  try { await start(); } catch (error) {
-    session = null; show(false);
-    note(error instanceof Problem ? error.message : 'Something went wrong. Reload the page.', true);
-  }
-})();
+refresh();
