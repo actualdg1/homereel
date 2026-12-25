@@ -4,12 +4,16 @@ const $ = id => document.getElementById(id);
 // ---------------------------------------------------------------- the computer
 
 const LOCAL = 'http://127.0.0.1:8700';
-const isDirect = location.protocol === 'http:'; // opened from the computer itself, not from GitHub
+const TUNNEL = /^[a-z0-9-]+\.trycloudflare\.com$/;
+const isDirect = location.protocol === 'http:' || TUNNEL.test(location.hostname); // opened from the computer itself, not from GitHub
+let isPublic = TUNNEL.test(location.hostname); // opened with the link that anyone can use
 
 // Links from the computer look like #computer=192.168.1.20:8700&key=... The part after # never leaves the browser.
 let home = JSON.parse(localStorage.getItem('home') || 'null'); // { base, key }
 function connect() {
-  const link = new URLSearchParams(location.hash.slice(1));
+  const link = new URLSearchParams(location.hash.slice(1)), at = link.get('at');
+  // A public link stays in the address bar, so it can be bookmarked and passed on.
+  if (at && TUNNEL.test(at)) { isPublic = true; home = { base: `https://${at}`, key: '' }; return; }
   if (!link.get('key')) return;
   const address = link.get('computer');
   if (address && !/^(10|127|192\.168|172\.(1[6-9]|2\d|3[01]))(\.\d{1,3}){2,3}:\d+$/.test(address)) return;
@@ -18,6 +22,7 @@ function connect() {
   history.replaceState(null, '', location.pathname);
 }
 connect();
+if (isDirect) home = { base: location.origin, key: home?.key || '' }; // anyone at home can watch from the computer's own page
 window.addEventListener('hashchange', () => { connect(); refresh(); });
 // Left over from when this site used Koofr.
 localStorage.removeItem('auth');
@@ -28,7 +33,7 @@ class Problem extends Error {
 }
 async function ask(path, options = {}) {
   let reply;
-  try { reply = await fetch(home.base + path, { ...options, headers: { 'X-Key': home.key } }); }
+  try { reply = await fetch(home.base + path, { ...options, headers: home.key ? { 'X-Key': home.key } : {} }); }
   catch { throw new Problem("Can't reach your computer.", 0); }
   const answer = await reply.json().catch(() => ({}));
   if (!reply.ok) throw new Problem(answer.error || `Your computer answered with error ${reply.status}.`, reply.status);
@@ -119,20 +124,24 @@ function message(title, text, { retry = true, direct = false } = {}) {
 }
 
 async function refresh() {
+  if (!home && matchMedia('(pointer: coarse)').matches) {
+    return message('Open the link from your computer', 'On your computer, open Homereel and choose Watch on phone or TV. Then open the link it shows on this phone.\n\nThe phone has to be on the same Wi-Fi as the computer.', { retry: false });
+  }
   if (!home) {
     return message('Start Homereel on your computer', 'Open start-homereel on the computer that has your videos. This page then opens by itself, ready to play.\n\nTo watch on a phone, open this page on the computer first and choose Watch on phone or TV.', { retry: false });
   }
   try {
     const { clips: found, shows: about = {} } = await ask('/api/library');
     $('message').hidden = true; $('library').hidden = false;
-    $('devices').hidden = new URL(home.base).hostname !== '127.0.0.1';
-    if (!found.length) return message('No videos yet', 'Put videos in the Homereel folder on your computer and they show up here.');
+    $('devices').hidden = !home.key || new URL(home.base).hostname !== '127.0.0.1';
+    if (!found.length) return message('No videos yet', isPublic ? 'Check back later.' : 'Put videos in the Homereel folder on your computer and they show up here.');
     const latest = JSON.stringify([found, about]);
     if (latest !== shown) { shown = latest; clips = found; shows = about; draw(); } // keeps focus and scrolling steady
   } catch (error) {
     if (!(error instanceof Problem)) throw error;
     if (error.status === 401) return message('This device needs connecting again', 'On the computer, open start-homereel. For a phone, choose Watch on phone or TV there and scan the code again.', { retry: false });
     shown = '';
+    if (isPublic) return message("This isn't on right now", 'The computer that shares these videos is off, or its link has changed. Ask for the new link, or try again later.');
     message(error.message, 'Check that Homereel is running on the computer, that it\'s awake, and that you\'re on the same Wi-Fi.\n\nIf your browser asks to connect to devices on your network, choose Allow. Safari can\'t connect from here, so use Open it another way.', { direct: !isDirect });
   }
 }
@@ -227,12 +236,24 @@ document.addEventListener('keydown', event => {
 $('devices').onclick = async () => {
   $('connect').showModal(); $('tvresult').textContent = '';
   try {
-    const { qr, tv } = await ask('/api/connect');
+    const { link, qr, tv, share } = await ask('/api/connect');
+    showShare(share);
     $('code').hidden = !qr; if (qr) $('code').src = qr;
+    $('link').textContent = link || 'Connect this computer to Wi-Fi first.';
     if (tv) $('tvresult').textContent = 'Your TV is connected.';
   } catch (error) { $('code').hidden = true; tell(error.message, true); }
 };
 $('done').onclick = () => $('connect').close();
+function showShare({ ready, on, link }) {
+  $('share').hidden = !ready; $('sharebutton').textContent = on ? 'Stop sharing' : 'Start sharing'; $('sharebutton').dataset.on = on ? '1' : '';
+  $('sharelink').textContent = link || (on ? 'Getting the link…' : ''); $('copy').hidden = !link;
+  if (on && !link) setTimeout(async () => { if ($('connect').open) showShare((await ask('/api/connect')).share); }, 2000);
+}
+$('sharebutton').onclick = async () => {
+  try { showShare(await ask('/api/share', { method: 'POST', body: JSON.stringify({ on: !$('sharebutton').dataset.on }) })); }
+  catch (error) { $('sharelink').textContent = error.message; }
+};
+$('copy').onclick = async () => { await navigator.clipboard.writeText($('sharelink').textContent); $('copy').textContent = 'Copied'; setTimeout(() => { $('copy').textContent = 'Copy link'; }, 1500); };
 function tell(text, bad) { $('tvresult').textContent = text; $('tvresult').className = bad ? 'bad' : ''; }
 $('tv').onsubmit = async event => {
   event.preventDefault();

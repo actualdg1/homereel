@@ -74,6 +74,9 @@ label { display: block; margin-top: 14px; font-size: 14px; color: var(--quiet); 
 input { display: block; width: 100%; margin-top: 4px; padding: 11px 12px; font: inherit; font-size: 16px; color: var(--text);
   background: var(--ground); border: 1px solid #2a3342; border-radius: 9px; }
 dialog form button { margin-top: 18px; }
+#share + h2 { margin-top: 28px; }
+#share .row { margin-top: 14px; }
+#sharelink, #link { margin-top: 8px; font-size: 20px; font-weight: 500; color: var(--accent); user-select: all; overflow-wrap: anywhere; }
 #tvresult { min-height: 24px; margin: 14px 0; }
 .bad { color: var(--bad); }
 

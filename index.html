@@ -39,9 +39,16 @@
 </section>
 
 <dialog id="connect">
-  <h2>On your phone</h2>
-  <p class="quiet">Scan this with a phone on the same Wi-Fi. Only do this with people you trust, because it lets that phone watch everything here.</p>
-  <img id="code" alt="Code that opens Homereel on a phone" width="220" height="220">
+  <div id="share" hidden>
+    <h2>Anyone, anywhere</h2>
+    <p class="quiet">Anyone with this link can watch everything in your Homereel folder while Homereel is running, except shows marked home-only. Only share videos you made or are allowed to share. The link changes each time Homereel starts.</p>
+    <p id="sharelink"></p>
+    <div class="row"><button id="copy" class="main" type="button" hidden>Copy link</button><button id="sharebutton" type="button">Start sharing</button></div>
+  </div>
+  <h2>On your Wi-Fi</h2>
+  <p class="quiet">Anyone on your Wi-Fi can open this link and watch everything here:</p>
+  <p id="link"></p>
+  <img id="code" alt="The same link as a code for a phone's camera" width="220" height="220">
   <h2>On your TV</h2>
   <p class="quiet">Open Homereel on the TV, choose Add clips, and type what it shows.</p>
   <form id="tv">
