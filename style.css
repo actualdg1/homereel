@@ -22,6 +22,21 @@ button:disabled { opacity: .5; cursor: default; }
 
 main { padding: 0 var(--edge) 64px; }
 main section { margin-top: 32px; }
+
+/* A show with its own banner: the picture melts into the page, and the title sits beside it. */
+main section.banner { margin-top: 0; }
+body:has(#library:not([hidden]) > .banner:first-child) header { position: absolute; inset: 0 0 auto; z-index: 1; }
+.hero { position: relative; display: grid; align-content: end; min-height: min(68vh, 620px); margin: 0 calc(-1 * var(--edge)) 36px;
+  padding: 112px var(--edge) 28px; overflow: hidden; }
+.hero img { position: absolute; top: 0; right: 0; width: min(74%, 1440px); height: 100%; object-fit: cover; object-position: 50% 38%; filter: brightness(.82);
+  mask-image: linear-gradient(to right, #0000, #000 46%), linear-gradient(to top, #0000, #000 38%); mask-composite: intersect; }
+.words { position: relative; max-width: 460px; text-wrap: pretty; }
+.words h2 { font-size: clamp(38px, 5vw, 64px); font-weight: 600; line-height: 1.05; letter-spacing: -.025em; }
+.facts { margin-top: 12px; color: var(--quiet); white-space: pre-wrap; }
+.story { margin-top: 10px; }
+.words .row { align-items: center; gap: 16px; margin-top: 22px; }
+.words button { min-height: 48px; padding: 10px 28px; border-radius: 24px; }
+.words button:hover { background: #ffc783; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr)); gap: 28px 20px; margin-top: 16px; }
 .card { display: block; width: 100%; min-height: 0; padding: 0; border-radius: 10px; background: none; color: inherit; text-align: left; }
 .card:hover { background: none; color: inherit; }
@@ -65,5 +80,8 @@ dialog form button { margin-top: 18px; }
 @media (max-width: 560px) {
   .grid { gap: 24px 14px; }
   h2 { font-size: 22px; }
+  .hero { min-height: 0; padding-top: 58vw; margin-bottom: 28px; }
+  .hero::after { content: ''; position: absolute; inset: 0 0 auto; height: 130px; background: linear-gradient(#0d1117d9, #0d111700); }
+  .hero img { width: 100%; height: 78vw; object-position: 50% 0; mask-image: linear-gradient(to top, #0000, #000 55%); }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } .card:hover .picture { transform: none; } }

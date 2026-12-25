@@ -37,8 +37,8 @@ async function ask(path, options = {}) {
 
 // ---------------------------------------------------------------- grid
 
-let clips = [], shown = '';
-const progress = JSON.parse(localStorage.getItem('progress') || '{}'); // id -> { at, watched }
+let clips = [], shows = {}, shown = '';
+const progress = JSON.parse(localStorage.getItem('progress') || '{}'); // id -> { at, watched, when }
 
 function make(tag, name, text) {
   const element = document.createElement(tag);
@@ -73,11 +73,34 @@ function card(clip) {
   return button;
 }
 
+// Where to carry on: the last video watched, or the one after it if that was finished.
+function upNext(all) {
+  const when = clip => progress[clip.id]?.when || 0;
+  const last = all.reduce((a, b) => when(b) > when(a) ? b : a);
+  if (!when(last)) return all.find(clip => progress[clip.id]?.at) || all[0];
+  return progress[last.id].watched ? all[all.indexOf(last) + 1] || all[0] : last;
+}
+function hero(show, all) {
+  const { banner, about } = shows[show], box = make('div', 'hero'), words = make('div', 'words'), image = make('img');
+  image.alt = ''; image.src = home.base + banner; image.onerror = () => image.remove();
+  const clip = upNext(all), { at = 0 } = progress[clip.id] || {}, seasons = new Set(all.map(one => one.season)).size;
+  const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+  const button = make('button', 'main', `${at ? 'Resume' : 'Play'} S${clip.season} E${clip.episode}`), row = make('div', 'row');
+  button.type = 'button'; button.onclick = () => play(clip);
+  row.append(button);
+  if (at && clip.seconds) row.append(make('span', 'quiet', `${clock(clip.seconds - at)} left`));
+  words.append(make('h2', '', show), make('p', 'facts', `${count(seasons, 'season')}  ·  ${count(all.length, 'episode')}`));
+  if (about) words.append(make('p', 'story', about));
+  words.append(row); box.append(image, words);
+  return box;
+}
+
 function draw() {
-  const shows = [...new Set(clips.map(clip => clip.show))].sort((a, b) => !a - !b || a.localeCompare(b));
-  $('library').replaceChildren(...shows.map(show => {
+  const names = [...new Set(clips.map(clip => clip.show))].sort((a, b) => !a - !b || a.localeCompare(b));
+  $('library').replaceChildren(...names.map(show => {
     const section = make('section'), all = clips.filter(clip => clip.show === show).sort(inOrder);
-    section.append(make('h2', '', show || 'Clips'));
+    if (shows[show]?.banner) { section.className = 'banner'; section.append(hero(show, all)); }
+    else section.append(make('h2', '', show || 'Clips'));
     const seasons = [...new Set(all.map(clip => clip.season))];
     for (const season of seasons) {
       if (show && seasons.length > 1) section.append(make('h3', '', `Season ${season}`));
@@ -100,12 +123,12 @@ async function refresh() {
     return message('Start Homereel on your computer', 'Open start-homereel on the computer that has your videos. This page then opens by itself, ready to play.\n\nTo watch on a phone, open this page on the computer first and choose Watch on phone or TV.', { retry: false });
   }
   try {
-    const { clips: found } = await ask('/api/library');
+    const { clips: found, shows: about = {} } = await ask('/api/library');
     $('message').hidden = true; $('library').hidden = false;
     $('devices').hidden = new URL(home.base).hostname !== '127.0.0.1';
     if (!found.length) return message('No videos yet', 'Put videos in the Homereel folder on your computer and they show up here.');
-    const latest = JSON.stringify(found);
-    if (latest !== shown) { shown = latest; clips = found; draw(); } // keeps focus and scrolling steady
+    const latest = JSON.stringify([found, about]);
+    if (latest !== shown) { shown = latest; clips = found; shows = about; draw(); } // keeps focus and scrolling steady
   } catch (error) {
     if (!(error instanceof Problem)) throw error;
     if (error.status === 401) return message('This device needs connecting again', 'On the computer, open start-homereel. For a phone, choose Watch on phone or TV there and scan the code again.', { retry: false });
@@ -151,7 +174,7 @@ function remember(now) {
   saved = video.currentTime;
   const watched = video.ended || saved > video.duration * .95;
   if (saved < 5 && !watched) return;
-  progress[playing.id] = { at: watched ? 0 : Math.floor(saved), watched };
+  progress[playing.id] = { at: watched ? 0 : Math.floor(saved), watched, when: Date.now() };
   localStorage.setItem('progress', JSON.stringify(progress));
 }
 video.ontimeupdate = () => remember(false);
